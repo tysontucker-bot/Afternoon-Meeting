@@ -43,7 +43,30 @@ input[type=text],input[type=url]{border:2px solid var(--line);background:var(--p
 .ini{display:grid;place-items:center;background:color-mix(in srgb,var(--sec) 20%,var(--panel));color:var(--sec);font-weight:700}
 
 /* projector */
-.stage{height:100%;display:flex;flex-direction:column}
+.stage{height:100%;display:flex;flex-direction:column;position:relative;z-index:1}
+/* calm floating letters, numbers, words and names behind the projector page */
+body:has(.floaties) .stage{--panel:rgba(255,255,255,.72)}   /* let the floating background show softly through the white boxes */
+.floaties{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;background:var(--bg)}
+.floaty{position:absolute;left:var(--x);bottom:-22vh;font-family:"Andika","Lexend",Verdana,sans-serif;font-weight:700;font-size:var(--s);line-height:1;color:var(--c);opacity:0;white-space:nowrap;animation:floatUp var(--d) linear var(--dl) infinite;will-change:transform,opacity}
+.floaty.across{left:-22vw;bottom:auto;top:var(--y);animation-name:floatAcross}
+.floaty img{display:block;height:var(--s);width:auto;max-width:none}
+.floaty.me{text-shadow:0 0 2.5vh currentColor}
+@keyframes floatUp{
+  0%{transform:translate(0,0) rotate(var(--r0));opacity:0}
+  10%{opacity:var(--o)}
+  50%{transform:translate(var(--sw),-65vh) rotate(var(--r1))}
+  90%{opacity:var(--o)}
+  100%{transform:translate(0,-140vh) rotate(var(--r0));opacity:0}
+}
+@keyframes floatAcross{
+  0%{transform:translate(0,0) rotate(var(--r0));opacity:0}
+  8%{opacity:var(--o)}
+  25%{transform:translate(36vw,var(--sw)) rotate(var(--r1))}
+  50%{transform:translate(72vw,0) rotate(var(--r0))}
+  75%{transform:translate(108vw,calc(var(--sw) * -1)) rotate(var(--r1))}
+  92%{opacity:var(--o)}
+  100%{transform:translate(145vw,0) rotate(var(--r0));opacity:0}
+}
 .band{background:var(--sec);color:#fff;padding:1.4vh 2.4vw}
 .path{display:flex;gap:1vw;align-items:center;flex-wrap:wrap}
 .step{border-radius:999px;padding:.8vh 1.6vw;font-weight:600;font-size:clamp(.9rem,2.4vh,1.8rem);border:.35vh solid rgba(255,255,255,.55);color:rgba(255,255,255,.9);white-space:nowrap}
@@ -872,7 +895,8 @@ function startPolling(){
 }
 
 /* ================= router ================= */
-function render(){
+function render(){ renderScreen(); syncFloaties(); }
+function renderScreen(){
   if (screen!=="remote") document.body.classList.remove("noscroll");
   if (!backend) return renderSetup();
   if (!screen) return renderChooser();
@@ -992,6 +1016,7 @@ function corner(){
   return h("div",{class:"corner"},
     h("span",{class:"dot"+(online?"":" off"),"aria-label":"Connection"}),
     h("button",{class:"btn",onclick:toggleControls},"🎮 Controls"),
+    h("button",{class:"btn bgtoggle",onclick:toggleFloaties,title:"Floating background on/off (B key)","aria-pressed":String(floatiesOn())},floatiesOn()?"✨":"✨ Off"),
     h("button",{class:"btn",onclick:()=>{try{document.documentElement.requestFullscreen?.().catch(()=>{})}catch(e){}}},"⛶ Full screen"),
     h("button",{class:"btn",onclick:()=>{try{document.fullscreenElement&&document.exitFullscreen()}catch(e){};changeScreen();}},"✕ Exit projector"));
 }
@@ -1083,9 +1108,126 @@ addEventListener("keydown",e=>{
   else if(e.key==="ArrowLeft"||e.key==="PageUp"){ e.preventDefault(); goPage(PAGES[i-1]); }
   else if(e.key==="ArrowDown"){ e.preventDefault(); stepKey(1); }
   else if(e.key==="ArrowUp"){ e.preventDefault(); stepKey(-1); }
+  else if(e.key==="b"||e.key==="B"){ e.preventDefault(); toggleFloaties(); }
   else if(e.key===" "){ e.preventDefault(); const playing=["play","restart"].includes(live.vid?.cmd);
     setLive({vid:{cmd:playing?"pause":"play", n:(live.vid?.n||0)+1, at:Date.now()}}); }
 });
+/* ================= floating background (projector only) =================
+   Changes with the page:
+   Feelings  - the feelings pictures drift across the screen (the ones students picked today show up more)
+   Letter    - the Letter of the Week (big and little) plus ARASAAC pictures of words that start with it
+   Word      - the Word of the Week and its symbol
+   News, Songs - student names (the turn student's name glows)
+   B key or the ✨ corner button turns it on/off. */
+let floatLayer=null, floatKey=null, floatSoft=null, floatPool=[], floatMode="up";
+const FLOAT_COUNT=20, rnd=(a,b)=>a+Math.random()*(b-a);
+const floatiesOn=()=>ls("am-floaties")!=="off";
+function toggleFloaties(){
+  ls("am-floaties", floatiesOn()?"off":null);
+  floatKey=null; syncFloaties();
+  const b=app.querySelector(".bgtoggle"); if(b){ b.textContent=floatiesOn()?"✨":"✨ Off"; b.setAttribute("aria-pressed",String(floatiesOn())); }
+  toast(floatiesOn()?"Background on":"Background off");
+}
+function firstName(n){ return String(n||"").trim().split(/\s+/)[0]; }
+// words for each letter; their pictures come from ARASAAC and are saved on this computer
+const LETTER_WORDS={
+  A:["apple","airplane","alligator","ant","arm"], B:["ball","banana","bear","bus","bird"], C:["cat","car","cake","cow","cup"],
+  D:["dog","duck","door","dinosaur","doll"], E:["egg","elephant","ear","eye","envelope"], F:["fish","frog","fire","flower","fork"],
+  G:["goat","grapes","gift","guitar","glasses"], H:["hat","horse","house","heart","hand"], I:["ice cream","igloo","insect","iron","ice"],
+  J:["juice","jacket","jellyfish","jar","jeans"], K:["kite","key","kangaroo","king","koala"], L:["lion","lemon","leaf","ladder","lamp"],
+  M:["moon","milk","monkey","mouse","map"], N:["nose","nest","nurse","nut","net"], O:["octopus","orange","owl","onion","oven"],
+  P:["pig","pizza","pencil","penguin","popcorn"], Q:["queen","quilt","question","quarter","quiet"], R:["rabbit","rain","rainbow","rocket","ring"],
+  S:["sun","snake","sock","star","spoon"], T:["tiger","tree","train","turtle","tooth"], U:["umbrella","unicorn","up","uniform","underwear"],
+  V:["van","violin","vegetables","vase","volcano"], W:["water","whale","window","watch","worm"], X:["x-ray","xylophone","box","fox","six"],
+  Y:["yo-yo","yellow","yogurt","yarn","yawn"], Z:["zebra","zoo","zipper","zero","zigzag"]
+};
+const letterSym={};
+function letterPics(L){
+  const out=[];
+  (LETTER_WORDS[L]||[]).forEach(w=>{
+    if(letterSym[w]===undefined){
+      const saved=ls("am-lsym-"+w);
+      if(saved!==null){ letterSym[w]=saved; }
+      else { letterSym[w]=""; araBest(w).then(u=>{ if(u){ letterSym[w]=u; ls("am-lsym-"+w,u); floatKey=null; syncFloaties(); } }); }
+    }
+    if(letterSym[w]) out.push(letterSym[w]);
+  });
+  return out;
+}
+function refUrl(ref){ return !ref||ref.none ? null : ref.url ? ref.url : ref.file ? (fileCache[ref.file]||null) : symUrl(ref); }
+function buildPool(pk){
+  const pool=[], add=(it,n)=>{ for(let i=0;i<n;i++) pool.push(it); };
+  if(pk==="feel"){
+    floatMode="across";
+    const p=picks(), picked=Object.values(p).filter(v=>v&&v!=="absent");
+    shownFeelings().forEach(f=>{
+      const u=feelSrc(f), it=u?{img:u}:{t:EMOJI[f.id]||"🙂"};
+      add(it, 1+2*picked.filter(v=>v===f.id).length);
+    });
+  } else if(pk==="letter"){
+    floatMode="up";
+    const L=theLetter();
+    const chosen=(letterInfo().floatPics||[]).map(x=>x.url).filter(Boolean);
+    if(L){ add({t:L,big:1},4); add({t:L.toLowerCase(),big:1},4); }
+    (chosen.length ? chosen : L ? letterPics(L) : []).forEach(u=>add({img:u}, chosen.length>4?1:2));
+  } else if(pk==="word"){
+    floatMode="up";
+    const w=wordInfo(), word=(w.word||"").trim(), u=refUrl(w.symbol);
+    if(w.symbol&&w.symbol.file&&!u) getFile(w.symbol.file).then(()=>{ floatKey=null; syncFloaties(); }).catch(()=>{});
+    if(word) add({t:word},5);
+    if(u) add({img:u},3);
+  } else {
+    floatMode="up";
+    const t=turnId();
+    roster.forEach(k=>{ const me=k.id===t; add({t:firstName(k.name),me}, me?5:1); });
+  }
+  return pool;
+}
+function fillFloaty(el){
+  const it=floatPool[Math.floor(Math.random()*floatPool.length)];
+  if(!it){ el.replaceChildren(); return; }
+  el.className="floaty"+(floatMode==="across"?" across":"")+(it.me?" me":"");
+  if(it.img) el.replaceChildren(h("img",{src:it.img,alt:"",onerror:e=>e.target.remove()}));
+  else el.textContent=it.t;
+  const word=!it.img && it.t.length>2;
+  const size = it.img ? rnd(10,16) : it.big ? rnd(12,22) : word ? rnd(6,10) : rnd(8,13);
+  el.style.setProperty("--s", size.toFixed(1)+"vh");
+  el.style.setProperty("--x", rnd(1,word?72:90).toFixed(1)+"vw");
+  el.style.setProperty("--y", rnd(10,78).toFixed(1)+"vh");
+  el.style.setProperty("--o", (it.img ? rnd(.38,.52) : it.me ? rnd(.4,.5) : it.big ? rnd(.32,.45) : rnd(.25,.36)).toFixed(2));
+  el.style.setProperty("--sw", (floatMode==="across"?rnd(3,7)*(Math.random()<.5?-1:1):rnd(-6,6)).toFixed(1)+(floatMode==="across"?"vh":"vw"));
+  el.style.setProperty("--r0", rnd(-10,10).toFixed(0)+"deg");
+  el.style.setProperty("--r1", rnd(-10,10).toFixed(0)+"deg");
+  el.style.setProperty("--c", Math.random()<.7 ? "var(--fc)" : "var(--ink)");
+}
+function syncFloaties(){
+  const on = screen==="projector" && started && floatiesOn();
+  if(!on){ if(floatLayer){ floatLayer.remove(); floatLayer=null; floatKey=null; } return; }
+  const pk=pageKey();
+  if(!floatLayer){ floatLayer=h("div",{class:"floaties","aria-hidden":"true"}); document.body.prepend(floatLayer); }
+  floatLayer.style.setProperty("--fc", SEC[pk]||"var(--feel)");
+  // a new page, letter or word starts a fresh screenful; a new turn or feeling pick blends in on the next trip
+  const hard=JSON.stringify([pk, theLetter(), letterInfo().floatPics||[], wordInfo().word||"", refUrl(wordInfo().symbol), roster.map(k=>k.name), settings.feelSymbols||{}, settings.feelHidden||[], autoSym]);
+  const soft=JSON.stringify([turnId(), picks()]);
+  if(hard===floatKey && soft===floatSoft) return;
+  const fresh = hard!==floatKey;
+  floatKey=hard; floatSoft=soft; floatPool=buildPool(pk);
+  if(fresh){
+    floatLayer.replaceChildren();
+    const n = floatPool.length ? FLOAT_COUNT - (floatMode==="across"?6:0) : 0;
+    for(let i=0;i<n;i++){
+      const d = floatMode==="across" ? rnd(45,70) : rnd(38,60);
+      const el=h("span",{class:"floaty"});
+      el.style.setProperty("--d", d.toFixed(1)+"s");
+      el.style.setProperty("--dl", (-rnd(0,d)).toFixed(1)+"s");   // start mid-flight so the screen is never empty
+      el.addEventListener("animationiteration",()=>fillFloaty(el));
+      fillFloaty(el); floatLayer.append(el);
+    }
+  } else {
+    const t=turnId(), turnName=firstName((roster.find(k=>k.id===t)||{}).name);
+    for(const el of floatLayer.children) if(!el.querySelector("img")) el.classList.toggle("me", !!turnName && el.textContent===turnName);
+  }
+}
 function playerBox(){ return h("div",{class:"player"},h("div",{id:"yt"})); }
 function buildStage(pk){
   destroyPlayer();
@@ -1634,8 +1776,28 @@ function editLetter(wrap){
     h("input",{type:"text",class:"letterin",maxlength:"1",value:d.letter||"","aria-label":"Letter",
       oninput:e=>{ const v=e.target.value.replace(/[^a-z]/gi,"").slice(0,1).toUpperCase(); e.target.value=v;
         if(!d.starfall || d.starfall===starfallFor(d.letter)) { d.starfall=""; sfIn.value=starfallFor(v); }
-        d.letter=v; mark(); }}),
+        const changed=v!==d.letter; d.letter=v; mark();
+        if(changed && (d.floatPics||[]).length){ d.floatPics=[]; toast("New letter, so the floating pictures were cleared."); }
+        if(changed && v){ renderEdit(); setTimeout(()=>app.querySelector(".letterin")?.focus(),0); } }}),
     h("p",{class:"note"},"The projector shows it big, and the iPad makes the \u201cfind the letter\u201d choices for you.")));
+  // pictures that float behind the letter on the projector
+  d.floatPics = d.floatPics || [];
+  const fp=d.floatPics, L=(d.letter||"").toUpperCase();
+  const addPic=term=>openPicker(term,false,ref=>{ if(!fp.some(x=>x.url===ref.url)) fp.push({url:ref.url,word:term||""}); mark(); renderEdit(); },null,null,true);
+  const grid=h("div",{class:"symgrid"}, fp.map((x,i)=>h("div",{class:"symtile"},
+    h("div",{class:"sym"},h("img",{src:x.url,alt:"",onerror:e=>e.target.closest(".symtile").remove()}),x.word||""),
+    h("button",{class:"hidebtn",onclick:()=>{ fp.splice(i,1); mark(); renderEdit(); }},"Remove"))));
+  wrap.append(h("div",{class:"card"},h("h2",{},"Floating pictures"),
+    h("p",{class:"note"}, fp.length
+      ? "These float behind the letter on the projector. Tap a word to add more, or Search for anything."
+      : "Pick ARASAAC pictures to float behind the letter. Until you pick some, the projector uses automatic pictures"+(L&&LETTER_WORDS[L]?" ("+LETTER_WORDS[L].join(", ")+").":".")),
+    fp.length?grid:null,
+    L&&LETTER_WORDS[L] ? h("div",{class:"row",style:{"justify-content":"flex-start"}},
+      LETTER_WORDS[L].map(w=>h("button",{class:"btn sm",onclick:()=>addPic(w)},"+ "+w))) : null,
+    h("div",{class:"row",style:{"justify-content":"flex-start","margin-top":".6rem"}},
+      h("button",{class:"btn solid",onclick:()=>addPic("")},"🔍 Search ARASAAC"),
+      fp.length?h("button",{class:"btn",onclick:()=>{ d.floatPics=[]; mark(); renderEdit(); }},"Clear all (go back to automatic)"):null),
+    h("p",{class:"credit"},"Symbols from ARASAAC (Sergio Palao, CC BY-NC-SA).")));
   wrap.append(h("div",{class:"card"},h("h2",{},"Letter video"),
     h("p",{class:"note"},"Paste the YouTube link (like the StoryBots letter song)."),
     h("input",{type:"url",value:d.videoUrl||"",placeholder:"https://www.youtube.com/watch?v=…",oninput:e=>{d.videoUrl=e.target.value.trim();mark();}})));
@@ -1792,7 +1954,7 @@ function symFixer(pg, i){
 function filesIn(n){ const s=new Set((n.pages||[]).filter(p=>typeof p==="string")); (n.questions||[]).forEach(q=>(q.choices||[]).forEach(c=>{ if(c.img&&c.img.file) s.add(c.img.file); })); return s; }
 
 /* picture picker: search symbols, or upload your own */
-function openPicker(term, allowUpload, onPick, onRemove, onNone){
+function openPicker(term, allowUpload, onPick, onRemove, onNone, araOnly){
   const close=()=>modal.remove();
   const input=h("input",{type:"text",value:term||"","aria-label":"Search symbols",onkeydown:e=>{ if(e.key==="Enter") run(); }});
   const results=h("div",{class:"symgrid results"});
@@ -1800,8 +1962,8 @@ function openPicker(term, allowUpload, onPick, onRemove, onNone){
   async function run(){
     const t=input.value.trim(); if(!t) return;
     results.replaceChildren(h("p",{class:"note"},"Searching…"));
-    let res=[]; try{ res=(await findSymbols(t,false)).slice(0,30); }catch(e){}
-    label.textContent = symSource==="arasaac" ? "Showing ARASAAC symbols (Global Symbols isn't connected here)." : "Showing Global Symbols.";
+    let res=[]; try{ res=(araOnly ? await araSearch(t,false) : await findSymbols(t,false)).slice(0,30); }catch(e){}
+    label.textContent = araOnly ? "Showing ARASAAC symbols." : symSource==="arasaac" ? "Showing ARASAAC symbols (Global Symbols isn't connected here)." : "Showing Global Symbols.";
     results.replaceChildren(...(res.length ? res.map(r=>h("button",{class:"sym",title:r.label||"",onclick:()=>{ close(); onPick({url:r.url}); }},
       h("img",{src:r.url,alt:"",loading:"lazy",onerror:e=>e.target.closest("button").remove()})))
       : [h("p",{class:"note"},backend==="claude"?"Symbol search works once this is on GitHub. You can upload a picture for now.":"No symbols found. Try another word.")]));
