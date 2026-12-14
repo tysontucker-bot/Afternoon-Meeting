@@ -997,8 +997,14 @@ const lr = () => { const r=live.letter||{}; return r.target===theLetter() ? r : 
 const nl = () => ({q:0,pick:null,reveal:false,art:0,zoom:false,scroll:0, ...(live.news||{})});
 function ytId(u){ const m=(u||"").match(/(?:youtu\.be\/|v=|embed\/|shorts\/|live\/)([\w-]{11})/); return m?m[1]:null; }
 // a video is a YouTube link OR a video file: an MP4 you uploaded to the GitHub folder (type its name) or a link to one
-function vidOf(u){ u=(u||"").trim(); const id=ytId(u); if(id) return {kind:"yt",key:id}; if(/\.(mp4|m4v|webm|mov)(?:[?#].*)?$/i.test(u)) return {kind:"file",key:u}; return null; }
+function vidOf(u){ u=(u||"").trim(); const id=ytId(u); if(id) return {kind:"yt",key:id}; if(/^device:./.test(u)) return {kind:"local",key:u}; if(/\.(mp4|m4v|webm|mov)(?:[?#].*)?$/i.test(u)) return {kind:"file",key:u}; return null; }
 const hasVid = u => !!vidOf(u);
+/* videos uploaded in Set up are kept in this browser on this computer (IndexedDB), so the projector on the same computer can play them */
+const VDB={db:null};
+function vdb(){ if(VDB.db) return Promise.resolve(VDB.db); return new Promise((res,rej)=>{ try{ const r=indexedDB.open("am-videos",1); r.onupgradeneeded=()=>r.result.createObjectStore("v"); r.onsuccess=()=>{ VDB.db=r.result; res(r.result); }; r.onerror=()=>rej(r.error); }catch(e){ rej(e); } }); }
+async function vPut(key,blob){ const db=await vdb(); return new Promise((res,rej)=>{ const t=db.transaction("v","readwrite"); t.objectStore("v").put(blob,key); t.oncomplete=()=>res(); t.onerror=()=>rej(t.error); }); }
+async function vGet(key){ try{ const db=await vdb(); return await new Promise(res=>{ const r=db.transaction("v").objectStore("v").get(key); r.onsuccess=()=>res(r.result||null); r.onerror=()=>res(null); }); }catch(e){ return null; } }
+const localName = u => (u||"").replace(/^device:/,"");
 function h(tag, attrs, ...kids){
   const el=document.createElement(tag);
   for (const [k,v] of Object.entries(attrs||{})){
@@ -1877,7 +1883,7 @@ function filePlayer(box, src, onState, onErr){
     pauseVideo(){ v.pause(); },
     seekTo(s){ v.currentTime=s; },
     getPlayerState(){ return v.ended ? 0 : v.paused ? 2 : 1; },
-    destroy(){ try{ v.pause(); v.removeAttribute("src"); v.load(); }catch(e){} v.replaceWith(h("div",{id:"yt"})); } };
+    destroy(){ try{ v.pause(); v.removeAttribute("src"); v.load(); }catch(e){} if(/^blob:/.test(src)) URL.revokeObjectURL(src); v.replaceWith(h("div",{id:"yt"})); } };
 }
 function loadYT(){
   return new Promise(res=>{
@@ -1903,10 +1909,19 @@ async function ensurePlayer(){
   }
   if(creating) return;
   destroyPlayer(); creating=true; playerBoxEl=box;
-  if(vd.kind==="file"){
+  if(vd.kind==="file"||vd.kind==="local"){
     lastVidN = live.vid?.n ?? 0;
+    let src=id;
+    if(vd.kind==="local"){
+      const blob=await vGet(id);
+      if(playerBoxEl!==box){ creating=false; return; }
+      if(!blob){ creating=false; playerBoxEl=null; report("error");
+        if(!box.querySelector(".songmsg")) box.append(h("div",{class:"songmsg"},"\u201c"+localName(id)+"\u201d was uploaded on a different device. On this computer, open Set up the meeting \u2192 5. Word \u2192 Watch it and upload it here."));
+        return; }
+      src=URL.createObjectURL(blob);
+    }
     box.querySelectorAll(".songmsg").forEach(m=>m.remove());
-    player=filePlayer(box, id,
+    player=filePlayer(box, src,
       s=>{ const m={1:"playing",2:"paused",0:"ended",3:"loading"}; if(m[s]){ if(s===1) hideClickToPlay(); report(m[s]); } },
       ()=>{ report("error"); if(!box.querySelector(".songmsg")) box.append(h("div",{class:"songmsg"},"The video file \u201c"+id+"\u201d couldn't load. Check that it's uploaded to your Afternoon-Meeting folder on GitHub and the name in Set up the meeting matches exactly.")); });
     playerReady=true; playerVideo=id; creating=false; report("ready");
@@ -2332,9 +2347,23 @@ function editWord(wrap){
       h("p",{class:"note",style:{"margin-top":"1rem"}},"Drag the box onto "+(w.word?"\u201c"+w.word+"\u201d":"the word")+". Drag its corner to make it bigger or smaller."),
       h("div",{class:"bholder setup"}, boardView(w.board, w.mark||DEFAULT_MARK, {editable:true, onEnd:b=>{ w.mark=b; mark(); }})),
       h("button",{class:"btn",onclick:()=>{ w.mark=null; mark(); renderEdit(); }},"Reset box")) : null));
+  const upVid=/^device:/.test(w.videoUrl||"");
   wrap.append(h("div",{class:"card"},h("h2",{},"Watch it"),
-    h("p",{class:"note"},"Paste a YouTube link, or a downloaded video: upload the MP4 to your Afternoon-Meeting folder on GitHub (Add file \u2192 Upload files), then type its name here, like core-word-now.mp4."),
-    h("input",{type:"text",value:w.videoUrl||"",placeholder:"YouTube link or core-word-now.mp4",autocapitalize:"off",autocorrect:"off",spellcheck:"false",oninput:e=>{w.videoUrl=e.target.value.trim();mark();}})));
+    h("p",{class:"note"},"Paste a YouTube link, or upload a video you downloaded."),
+    upVid ? h("div",{class:"row",style:{"justify-content":"flex-start","align-items":"center"}},
+        h("span",{class:"chip"},"\ud83c\udfac "+localName(w.videoUrl)),
+        h("button",{class:"btn sm",onclick:()=>{ w.videoUrl=""; mark(); renderEdit(); }},"Remove"))
+      : h("input",{type:"text",value:w.videoUrl||"",placeholder:"Paste a YouTube link",autocapitalize:"off",autocorrect:"off",spellcheck:"false",oninput:e=>{w.videoUrl=e.target.value.trim();mark();}}),
+    h("div",{class:"row",style:{"justify-content":"flex-start","margin-top":".7rem"}},
+      h("button",{class:"btn solid",onclick:async e=>{
+        const f=await chooseFile("video/*"); if(!f) return;
+        const b=e.target; b.disabled=true; b.textContent="Saving video\u2026";
+        try{ const key="device:"+f.name; await vPut(key,f);
+          try{ navigator.storage&&navigator.storage.persist&&navigator.storage.persist(); }catch(_){}
+          w.videoUrl=key; mark(); toast("Video added. Click Save."); }
+        catch(err){ toast("Couldn't save that video on this computer."); }
+        renderEdit(); }},"\u2b06 Upload a video")),
+    h("p",{class:"note",style:{"margin-bottom":"0"}},"Uploaded videos stay on the computer you upload them from, so do this on the classroom computer that runs the projector.")));
 }
 async function saveAll(){
   const btn=document.getElementById("savebtn"); if(btn){ btn.disabled=true; btn.textContent="Saving…"; }
