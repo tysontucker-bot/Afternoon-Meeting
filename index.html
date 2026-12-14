@@ -407,6 +407,7 @@ select.who{appearance:none;-webkit-appearance:none;border:0;border-radius:10px;p
 .sheet{background:var(--bg);width:100%;max-width:820px;max-height:85vh;border-radius:20px 20px 0 0;padding:1rem 1rem calc(1rem + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:.7rem}
 .sheet .results{overflow-y:auto;min-height:6rem}
 .sheet h3{margin:0}
+.vidsel{flex:1;min-width:0;border:2px solid var(--line);background:var(--panel);border-radius:10px;padding:.7rem .8rem;font:inherit}
 </style>
 </head>
 <body>
@@ -1005,6 +1006,25 @@ function vdb(){ if(VDB.db) return Promise.resolve(VDB.db); return new Promise((r
 async function vPut(key,blob){ const db=await vdb(); return new Promise((res,rej)=>{ const t=db.transaction("v","readwrite"); t.objectStore("v").put(blob,key); t.oncomplete=()=>res(); t.onerror=()=>rej(t.error); }); }
 async function vGet(key){ try{ const db=await vdb(); return await new Promise(res=>{ const r=db.transaction("v").objectStore("v").get(key); r.onsuccess=()=>res(r.result||null); r.onerror=()=>res(null); }); }catch(e){ return null; } }
 const localName = u => (u||"").replace(/^device:/,"");
+/* the "videos" folder in this GitHub repo, listed for the Set up drop-down */
+let ghVideos=null, ghVideosWait=null;
+function repoInfo(){ const m=location.hostname.match(/^([^.]+)\.github\.io$/i), seg=location.pathname.split("/").filter(Boolean)[0];
+  return m&&seg&&!/\.html?$/i.test(seg) ? {owner:m[1],repo:seg} : {owner:"tysontucker-bot",repo:"Afternoon-Meeting"}; }
+function listGhVideos(){
+  if(ghVideos) return Promise.resolve(ghVideos);
+  if(!ghVideosWait) ghVideosWait=(async()=>{
+    const r=repoInfo();
+    for(const folder of ["videos","Videos"]){
+      try{ const res=await fetch("https://api.github.com/repos/"+r.owner+"/"+r.repo+"/contents/"+folder+"?t="+Date.now());
+        if(!res.ok) continue;
+        const j=await res.json();
+        if(Array.isArray(j)){ ghVideos=j.filter(f=>f.type==="file"&&/\.(mp4|m4v|webm|mov)$/i.test(f.name)).map(f=>folder+"/"+f.name).sort((a,b)=>a.localeCompare(b)); return ghVideos; } }
+      catch(e){}
+    }
+    ghVideos=[]; return ghVideos;
+  })().finally(()=>{ ghVideosWait=null; });
+  return ghVideosWait;
+}
 function h(tag, attrs, ...kids){
   const el=document.createElement(tag);
   for (const [k,v] of Object.entries(attrs||{})){
@@ -2347,23 +2367,36 @@ function editWord(wrap){
       h("p",{class:"note",style:{"margin-top":"1rem"}},"Drag the box onto "+(w.word?"\u201c"+w.word+"\u201d":"the word")+". Drag its corner to make it bigger or smaller."),
       h("div",{class:"bholder setup"}, boardView(w.board, w.mark||DEFAULT_MARK, {editable:true, onEnd:b=>{ w.mark=b; mark(); }})),
       h("button",{class:"btn",onclick:()=>{ w.mark=null; mark(); renderEdit(); }},"Reset box")) : null));
-  const upVid=/^device:/.test(w.videoUrl||"");
+  const cur=w.videoUrl||"", upVid=/^device:/.test(cur), fromFolder=/^videos\//i.test(cur);
+  const sel=h("select",{class:"vidsel","aria-label":"Pick a video from your videos folder",
+    onchange:e=>{ if(e.target.value){ w.videoUrl=e.target.value; mark(); renderEdit(); } }},
+    h("option",{value:""},"Loading your videos folder\u2026"));
+  listGhVideos().then(list=>{
+    sel.replaceChildren(h("option",{value:""}, list.length ? "Pick a video\u2026" : "No videos in your videos folder yet"),
+      ...list.map(v=>h("option",{value:v,selected:v===cur},v.replace(/^videos\//i,""))));
+  });
   wrap.append(h("div",{class:"card"},h("h2",{},"Watch it"),
-    h("p",{class:"note"},"Paste a YouTube link, or upload a video you downloaded."),
-    upVid ? h("div",{class:"row",style:{"justify-content":"flex-start","align-items":"center"}},
-        h("span",{class:"chip"},"\ud83c\udfac "+localName(w.videoUrl)),
-        h("button",{class:"btn sm",onclick:()=>{ w.videoUrl=""; mark(); renderEdit(); }},"Remove"))
-      : h("input",{type:"text",value:w.videoUrl||"",placeholder:"Paste a YouTube link",autocapitalize:"off",autocorrect:"off",spellcheck:"false",oninput:e=>{w.videoUrl=e.target.value.trim();mark();}}),
-    h("div",{class:"row",style:{"justify-content":"flex-start","margin-top":".7rem"}},
-      h("button",{class:"btn solid",onclick:async e=>{
-        const f=await chooseFile("video/*"); if(!f) return;
-        const b=e.target; b.disabled=true; b.textContent="Saving video\u2026";
-        try{ const key="device:"+f.name; await vPut(key,f);
-          try{ navigator.storage&&navigator.storage.persist&&navigator.storage.persist(); }catch(_){}
-          w.videoUrl=key; mark(); toast("Video added. Click Save."); }
-        catch(err){ toast("Couldn't save that video on this computer."); }
-        renderEdit(); }},"\u2b06 Upload a video")),
-    h("p",{class:"note",style:{"margin-bottom":"0"}},"Uploaded videos stay on the computer you upload them from, so do this on the classroom computer that runs the projector.")));
+    (upVid||fromFolder) ? h("div",{class:"row",style:{"justify-content":"flex-start","align-items":"center","margin-bottom":".8rem"}},
+        h("span",{class:"chip"},"\ud83c\udfac "+(upVid?localName(cur):cur.replace(/^videos\//i,""))),
+        h("button",{class:"btn sm",onclick:()=>{ w.videoUrl=""; mark(); renderEdit(); }},"Remove")) : null,
+    h("label",{class:"field",style:{"max-width":"none"}},h("span",{},"From your videos folder on GitHub"),
+      h("div",{class:"row",style:{"flex-wrap":"nowrap"}},sel,
+        h("button",{class:"btn sm",onclick:()=>{ ghVideos=null; renderEdit(); }},"\u21bb Refresh"))),
+    h("label",{class:"field",style:{"max-width":"none","margin-top":".8rem"}},h("span",{},"Or paste a YouTube link"),
+      h("input",{type:"text",value:(upVid||fromFolder)?"":cur,placeholder:"https://www.youtube.com/watch?v=\u2026",autocapitalize:"off",autocorrect:"off",spellcheck:"false",
+        oninput:e=>{ w.videoUrl=e.target.value.trim(); mark(); }})),
+    h("p",{class:"note",style:{"margin":".8rem 0 .4rem"}},"To add a video to the list: on GitHub, open your Afternoon-Meeting repo, open the videos folder, then Add file \u2192 Upload files (under 25 MB). Then tap Refresh."),
+    h("details",{},h("summary",{style:{cursor:"pointer",color:"var(--muted)","font-weight":"600"}},"Or upload a video to this computer only"),
+      h("div",{class:"row",style:{"justify-content":"flex-start","margin-top":".6rem"}},
+        h("button",{class:"btn",onclick:async e=>{
+          const f=await chooseFile("video/*"); if(!f) return;
+          const b=e.target; b.disabled=true; b.textContent="Saving video\u2026";
+          try{ const key="device:"+f.name; await vPut(key,f);
+            try{ navigator.storage&&navigator.storage.persist&&navigator.storage.persist(); }catch(_){}
+            w.videoUrl=key; mark(); toast("Video added. Click Save."); }
+          catch(err){ toast("Couldn't save that video on this computer."); }
+          renderEdit(); }},"\u2b06 Upload a video")),
+      h("p",{class:"note",style:{"margin-bottom":"0"}},"It only plays on the computer you upload it from."))));
 }
 async function saveAll(){
   const btn=document.getElementById("savebtn"); if(btn){ btn.disabled=true; btn.textContent="Saving…"; }
